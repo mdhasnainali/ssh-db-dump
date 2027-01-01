@@ -1,49 +1,85 @@
 # unified-db-dump
 
-Dump any of your remote databases into the current folder with one command:
+[![Bash 4.4+](https://img.shields.io/badge/bash-4.4%2B-4EAA25?logo=gnubash&logoColor=white)](https://www.gnu.org/software/bash/)
+[![PostgreSQL](https://img.shields.io/badge/PostgreSQL-supported-4169E1?logo=postgresql&logoColor=white)](engines/postgres.sh)
+[![Made with gum](https://img.shields.io/badge/made%20with-gum-FF5FAF)](https://github.com/charmbracelet/gum)
 
-```bash
-dbdump uat     # creates uat_postgres_mydb_dbdump_2027-01-01_123348_a1b2c3d4.sql
+Dump any remote database over SSH with one command. All connection settings live in one `.env` file, and the dump is saved in the folder you are in.
+
+```console
+$ dbdump uat
+✔ Connected to my-uat-server
+✔ Using database shop
+🌎 Dumping shop from my-uat-server...
+╭───────────────────────────────────────────────────────────────────╮
+│  ✔ uat dumped                                                     │
+│  Engine  postgres                                                 │
+│  Size    156M                                                     │
+│  Time    24s                                                      │
+│  Folder  /home/you/backups                                        │
+│  File    uat_postgres_shop_dbdump_2027-01-01_123348_a1b2c3d4.sql  │
+╰───────────────────────────────────────────────────────────────────╯
 ```
 
-Supported database types: **Postgres**. To add another one, see [Add a new database type](#add-a-new-database-type).
+**Contents:** [Features](#features) · [How it works](#how-it-works) · [Prerequisites](#prerequisites) · [Quick start](#quick-start) · [Configuration](#configuration) · [Usage](#usage) · [Add a new database type](#add-a-new-database-type) · [Security](#security) · [Troubleshooting](#troubleshooting) · [Development](#development)
 
-A database can be in one of two places:
+## Features
 
-- **Docker:** it runs in a container on a server that you reach with SSH.
-- **AWS RDS:** only the server can reach the database. `dbdump` opens an SSH tunnel through that server.
+- Dumps databases that run in Docker on a server, and databases such as AWS RDS that only a server can reach.
+- Needs nothing extra on the server: no script, no agent, no dump file left behind.
+- Reads the database name, user and password from the container in Docker mode.
+- Deletes the unfinished file when a dump fails, is cut short, or is stopped with Ctrl-C.
+- Puts the tag, engine, database, date and a SHA-256 prefix in every file name.
+- Keeps each database type in its own file under `engines/`. PostgreSQL is supported today.
+
+## How it works
+
+```mermaid
+flowchart LR
+    subgraph computer [Your computer]
+        dbdump[dbdump]
+        file[(dump file)]
+    end
+    subgraph server [Server]
+        container[Database container]
+    end
+    rds[(AWS RDS)]
+    dbdump -- "Docker mode: SSH, then docker exec" --> container
+    dbdump -- "RDS mode: SSH tunnel through the server" --> rds
+    dbdump --> file
+```
+
+| Mode | Used when | Where the dump program runs |
+|---|---|---|
+| Docker | `<TAG>_CONTAINER` is set | inside the container |
+| RDS | `<TAG>_CONTAINER` is not set | on your computer, through an SSH tunnel |
+
+RDS mode works for any database host that the server can reach. For PostgreSQL, that host must accept SSL connections.
 
 ## Prerequisites
 
-Install these on your own computer. The servers need nothing extra.
+Install these on your own computer:
 
 | Tool | Needed for |
 |---|---|
-| [`gum`](https://github.com/charmbracelet/gum) | the menu, the spinner and the result box |
+| [`gum`](https://github.com/charmbracelet/gum) | the menu, spinner and result box |
 | `ssh` | the connection to the server |
-| `bash` 4.4 or newer | the script (macOS has 3.2, so install a newer one) |
-| `pg_dump` | Postgres on RDS only; same major version as the database, or newer |
+| `bash` 4.4 or newer | the script (macOS comes with 3.2) |
+| `pg_dump` | PostgreSQL in RDS mode; its major version must be the same as the database or newer |
 
-Arch Linux:
+<details>
+<summary>Arch Linux</summary>
 
 ```bash
 sudo pacman -S gum openssh postgresql-libs
 ```
 
-macOS:
+</details>
 
-```bash
-brew install gum bash libpq
-brew link --force libpq
-```
+<details>
+<summary>Debian and Ubuntu</summary>
 
-Fedora:
-
-```bash
-sudo dnf install gum openssh-clients postgresql
-```
-
-Debian and Ubuntu (`gum` comes from the Charm repository):
+`gum` comes from the Charm repository:
 
 ```bash
 sudo mkdir -p /etc/apt/keyrings
@@ -52,18 +88,33 @@ echo "deb [signed-by=/etc/apt/keyrings/charm.gpg] https://repo.charm.sh/apt/ * *
 sudo apt update && sudo apt install gum openssh-client postgresql-client
 ```
 
-Check the tools:
+</details>
+
+<details>
+<summary>Fedora</summary>
 
 ```bash
-gum --version && pg_dump --version && bash --version
+sudo dnf install gum openssh-clients postgresql
 ```
+
+</details>
+
+<details>
+<summary>macOS (not tested yet)</summary>
+
+```bash
+brew install gum bash libpq
+brew link --force libpq
+```
+
+</details>
 
 You also need:
 
-- A working `Host` entry in `~/.ssh/config` for each server. Test it with `ssh <host>`.
-- For Docker servers, an SSH user that can run `docker` without `sudo`.
+- A `Host` entry in `~/.ssh/config` for each server. Check it with `ssh <host>`.
+- In Docker mode, an SSH user that can run `docker` without `sudo`.
 
-## Setup
+## Quick start
 
 1. Clone the project and create your config file:
 
@@ -73,33 +124,49 @@ You also need:
    install -m 600 .env.example .env
    ```
 
-2. Edit `.env`. If a teammate gave you a ready `.env`, put it in this folder and run `chmod 600 .env`.
+2. Edit `.env` and add your databases. See [Configuration](#configuration).
 
-3. Add an alias. Run this inside the project folder (use `~/.bashrc` if your shell is bash), then open a new terminal.
-   The alias is required: some systems already have another `dbdump` command from the `sqlite` package, and the alias makes your shell use this one.
+3. Add an alias. Run this inside the project folder, then open a new terminal. Use `~/.bashrc` if your shell is bash.
 
    ```bash
    echo "alias dbdump='$PWD/dbdump'" >> ~/.zshrc
    ```
 
-   Check it with `type dbdump`. It must show this project folder. If you see `Usage: dbdump DATABASE ?SCHEMA? ?TABLE?`, the alias is missing.
+   The alias is required because the `sqlite` package on some systems has its own `dbdump` command. `type dbdump` must show this project folder.
+
+4. Dump a database:
+
+   ```bash
+   dbdump
+   ```
 
 ## Configuration
 
-Each database has one block in `.env`. The start of the variable name is the tag, in lower case, with `-` in place of `_`. For example, `PROD_EU_SSH` makes the tag `prod-eu`.
+Each database has one block in `.env`. The start of each variable name is the tag that you type. Tags are lower case, with `-` in place of `_`, so `PROD_EU_SSH` makes the tag `prod-eu`.
 
-| Variable | Docker | RDS |
-|---|---|---|
-| `<TAG>_ENGINE` | optional, default `postgres` | optional, default `postgres` |
-| `<TAG>_SSH` | required | required |
-| `<TAG>_CONTAINER` | required | leave out |
-| `<TAG>_DB_HOST` | not used | required |
-| `<TAG>_DB_PORT` | not used | optional, default is the normal port of the engine |
-| `<TAG>_DB_NAME` | optional, read from the container | required |
-| `<TAG>_DB_USER` | optional, read from the container | required |
-| `<TAG>_DB_PASSWORD` | not used | required |
+```bash
+# PostgreSQL in Docker
+UAT_SSH=my-uat-server
+UAT_CONTAINER=postgres
 
-`<TAG>_SSH` is the `Host` name from `~/.ssh/config`. Put passwords in single quotes.
+# PostgreSQL on AWS RDS
+PROD_EU_SSH=my-prod-server
+PROD_EU_DB_HOST=mydb.xxxx.eu-west-1.rds.amazonaws.com
+PROD_EU_DB_NAME=mydb
+PROD_EU_DB_USER=postgres
+PROD_EU_DB_PASSWORD='change-me'
+```
+
+| Variable | Docker mode | RDS mode | Value |
+|---|---|---|---|
+| `<TAG>_SSH` | required | required | `Host` name from `~/.ssh/config` |
+| `<TAG>_ENGINE` | optional | optional | database type; default `postgres` |
+| `<TAG>_CONTAINER` | required | leave out | container name on the server |
+| `<TAG>_DB_HOST` | not used | required | database host, as the server sees it |
+| `<TAG>_DB_PORT` | not used | optional | default is the normal port of the engine |
+| `<TAG>_DB_NAME` | optional | required | default in Docker mode is read from the container |
+| `<TAG>_DB_USER` | optional | required | default in Docker mode is read from the container |
+| `<TAG>_DB_PASSWORD` | not used | required | use single quotes, so that `$` and `#` are safe |
 
 ## Usage
 
@@ -109,26 +176,26 @@ dbdump uat      # dump this database now
 dbdump --help   # show the usage and all your databases
 ```
 
-The file name shows what is inside:
+### File names
 
 ```text
 <tag>_<engine>_<database>_dbdump_<date>_<time>_<hash>.<extension>
-uat_postgres_mydb_dbdump_2027-01-01_123348_a1b2c3d4.sql
+uat_postgres_shop_dbdump_2027-01-01_123348_a1b2c3d4.sql
 ```
 
-- The date and time are your computer's local time when the dump started.
-- The hash is the first 8 characters of the file's SHA-256. Run `sha256sum <file>` (`shasum -a 256 <file>` on macOS). If the start does not match, the file was changed or damaged.
-- In the database name, special characters become `-`.
+The date and time are the local time on your computer when the dump started. Special characters in the database name become `-`.
 
-The file is saved in the folder where you run the command. If the dump fails or you press Ctrl-C, no file is kept.
+The hash is the first 8 characters of the file's SHA-256. To check that a file is not changed or damaged, compare it with the output of `sha256sum <file>` (`shasum -a 256 <file>` on macOS).
 
-Restore a Postgres dump into an empty database:
+### Restore
+
+Restore a PostgreSQL dump into an empty database:
 
 ```bash
-psql -v ON_ERROR_STOP=1 -d my_empty_db -f uat_postgres_mydb_dbdump_2027-01-01_123348_a1b2c3d4.sql
+psql -v ON_ERROR_STOP=1 -d my_empty_db -f uat_postgres_shop_dbdump_2027-01-01_123348_a1b2c3d4.sql
 ```
 
-`pg_dump` does not save Postgres users (roles). Create them first, or the restore stops with `role "..." does not exist`.
+`pg_dump` does not save PostgreSQL users (roles). Create them before you restore.
 
 ## Add a new database type
 
@@ -139,27 +206,45 @@ Each database type is one file in `engines/`. The main script does not change.
 
    | Name | What it holds |
    |---|---|
-   | `engine_port` | the normal port of the database |
-   | `engine_client` | the dump program that RDS mode needs on your computer |
-   | `engine_extension` | the end of the file name, such as `sql` |
-   | `engine_end_marker` | text that the dump tool writes at the end of a complete dump; use `""` if it has none |
-   | `engine_container_database` | shell code that prints the database name; it runs in the container |
-   | `engine_container_dump` | shell code that writes the dump to standard output; it runs in the container; `$1` is the user (can be empty) and `$2` is the database |
-   | `engine_tunnel_dump` | a function that writes the dump to standard output; it runs on your computer and connects to `127.0.0.1` on `$local_port` with `$db_user`, `$db_password` and `$db_name` |
+   | `engine_port` | normal port of the database |
+   | `engine_client` | dump program that RDS mode needs on your computer |
+   | `engine_extension` | file extension, such as `sql` |
+   | `engine_end_marker` | text that the dump program writes at the end of a complete dump, or `""` if it has none |
+   | `engine_container_database` | shell code, run in the container, that prints the database name |
+   | `engine_container_dump` | shell code, run in the container, that writes the dump to standard output; `$1` is the user (can be empty) and `$2` is the database |
+   | `engine_tunnel_dump` | function, run on your computer, that writes the dump to standard output; it connects to `127.0.0.1` on `$local_port` with `$db_user`, `$db_password` and `$db_name` |
 
 3. Set `<TAG>_ENGINE=<name>` in `.env`.
-4. Add the name to "Supported database types" and its dump program to "Prerequisites" in this file.
+4. Add the dump program to [Prerequisites](#prerequisites).
 
-The dump code must end with an error status when the dump fails. Without an end marker, that status is the only check for a failed dump.
+The dump code must return an error status when the dump fails. Without an end marker, a cut dump is found only by that status.
 
-## Safety
+## Security
 
-- `.env` holds passwords and dumps hold real data. Git ignores `.env` and all dump files. Never commit them, and share `.env` only through a password manager.
-- `.env` is run as shell code. Use only a `.env` file that you trust.
-- Do not run migrations during a dump. `ALTER TABLE` must wait until the dump ends, and it then blocks other queries on that table.
+- `.env` holds passwords. Keep it at mode `600`, and share it only through a password manager.
+- `.env` runs as shell code. Use only a file that you trust.
+- Dump files hold real data and are not encrypted. They are created with mode `600`.
+- Git ignores `.env` and all dump files.
+- In RDS mode, PostgreSQL connections use SSL, but the server certificate is not checked.
 
-## Test
+Do not run migrations during a PostgreSQL dump. `ALTER TABLE` waits until the dump ends, and new queries on that table wait behind it.
+
+## Troubleshooting
+
+| Message | Fix |
+|---|---|
+| `Usage: dbdump DATABASE ?SCHEMA? ?TABLE?` | This is the `sqlite` command. Add the alias from [Quick start](#quick-start). |
+| `cannot connect to <host>` | Run `ssh <host>` and fix that first. |
+| `No such container` | Run `docker ps` on the server and copy the name to `<TAG>_CONTAINER`. |
+| `permission denied` from Docker | The SSH user cannot run `docker` without `sudo`. Ask the server admin for access. |
+| `server version mismatch` | Your `pg_dump` is older than the database. Install a newer one. |
+| `Address already in use` | The random local port is taken. Run the command again. |
+| `unknown engine` | `<TAG>_ENGINE` has no matching file in `engines/`. |
+
+## Development
 
 ```bash
-./test_dbdump.sh     # offline, uses a fake ssh, prints "ok"
+./test_dbdump.sh
 ```
+
+The test works offline with a fake `ssh` and prints `ok`. Run it before you open a pull request.
