@@ -21,7 +21,7 @@ $ dbdump uat
 ╰───────────────────────────────────────────────────────────────────╯
 ```
 
-**Contents:** [Features](#features) · [How it works](#how-it-works) · [Prerequisites](#prerequisites) · [Quick start](#quick-start) · [Configuration](#configuration) · [Usage](#usage) · [Add a new database type](#add-a-new-database-type) · [Security](#security) · [Troubleshooting](#troubleshooting) · [Development](#development)
+**Contents:** [Features](#features) · [How it works](#how-it-works) · [Prerequisites](#prerequisites) · [Quick start](#quick-start) · [Configuration](#configuration) · [Usage](#usage) · [Add a new database type](#add-a-new-database-type) · [Security](#security) · [Troubleshooting](#troubleshooting) · [Development](#development) · [License](#license)
 
 ## Features
 
@@ -248,3 +248,7 @@ Do not run migrations during a PostgreSQL dump. `ALTER TABLE` waits until the du
 ```
 
 The test works offline with a fake `ssh` and prints `ok`. Run it before you open a pull request.
+
+## License
+
+[MIT](LICENSE)
