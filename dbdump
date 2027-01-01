@@ -25,15 +25,20 @@ setting() {
   printf '%s' "${!variable:-}"
 }
 
+# PROD_EU, PROD-EU and prod_eu all mean the tag prod-eu.
+normalize_tag() {
+  local value="${1,,}"
+  printf '%s' "${value//_/-}"
+}
+
 # Prints one "tag,engine,type,server" line for each database in .env.
 list_databases() {
-  local prefix tag type engine
+  local prefix type engine
   for prefix in $(sed -nE 's/^([A-Z0-9_]+)_SSH=.*/\1/p' "$env_file"); do
-    tag="${prefix,,}"
     type="RDS"
     [[ -z $(setting CONTAINER) ]] || type="Docker"
     engine="$(setting ENGINE)"
-    printf '%s,%s,%s,%s\n' "${tag//_/-}" "${engine:-postgres}" "$type" "$(setting SSH)"
+    printf '%s,%s,%s,%s\n' "$(normalize_tag "$prefix")" "${engine:-postgres}" "$type" "$(setting SSH)"
   done
 }
 
@@ -46,8 +51,56 @@ show_help() {
   show_title
   gum style --margin "1 0" "dbdump          choose a database from a menu" \
     "dbdump <tag>    dump this database into the current folder" \
+    "dbdump --add    add a database to .env, one question at a time" \
+    "dbdump --edit   open .env in your editor" \
     "dbdump --help   show this page"
   gum table --print --border.foreground "$PINK" --columns "Tag,Engine,Type,Server" <<<"$databases"
+}
+
+# Usage: ask QUESTION PLACEHOLDER [gum input options]
+ask() {
+  local value
+  value="$(gum input --header "$1" --placeholder "$2" "${@:3}")" || exit 1
+  [[ -n $value ]] || die "this value cannot be empty: $1"
+  printf '%s' "$value"
+}
+
+add_database() {
+  local tag prefix engine place name value lines
+  show_title
+  tag="$(ask "Tag, the short name that you type after dbdump" "prod-eu")"
+  tag="$(normalize_tag "$tag")"
+  [[ $tag =~ ^[a-z][a-z0-9-]*$ ]] || die "use only letters, numbers, - and _ in a tag, and start with a letter."
+  ! grep -qxF -- "$tag" <<<"$tags" || die "tag \"$tag\" already exists. Change it with: dbdump --edit"
+  prefix="${tag^^}"
+  prefix="${prefix//-/_}"
+
+  engine="$(basename -s .sh -a "$project_dir"/engines/*.sh | gum choose --select-if-one --header "Database type")"
+  # shellcheck source=engines/postgres.sh
+  source "$project_dir/engines/$engine.sh"
+  value="$(ask "SSH host, the Host name from ~/.ssh/config" "my-server")"
+  lines=("# $tag" "${prefix}_ENGINE=$engine" "${prefix}_SSH=${value@Q}")
+
+  place="$(gum choose --header "Where is the database?" \
+    "Docker container on the server" "Host that the server can reach, such as AWS RDS")"
+  if [[ $place == Docker* ]]; then
+    value="$(ask "Container name" "postgres")"
+    lines+=("${prefix}_CONTAINER=${value@Q}")
+  else
+    value="$(ask "Database host" "mydb.xxxx.us-east-1.rds.amazonaws.com")"
+    lines+=("${prefix}_DB_HOST=${value@Q}")
+    value="$(ask "Database port" "$engine_port" --value "$engine_port")"
+    lines+=("${prefix}_DB_PORT=${value@Q}")
+    value="$(ask "Database name" "mydb")"
+    lines+=("${prefix}_DB_NAME=${value@Q}")
+    value="$(ask "Database user" "readonly")"
+    lines+=("${prefix}_DB_USER=${value@Q}")
+    value="$(ask "Database password" "hidden while you type" --password)"
+    lines+=("${prefix}_DB_PASSWORD=${value@Q}")
+  fi
+  { echo && printf '%s\n' "${lines[@]}"; } >>"$env_file"
+  chmod 600 "$env_file"
+  step "Added $tag to $env_file. Run: dbdump $tag"
 }
 
 cleanup() {
@@ -62,14 +115,25 @@ require gum
 
 project_dir="$(dirname "$(realpath "$0")")"
 env_file="$project_dir/.env"
-[[ -f $env_file ]] || die "$env_file not found. Copy .env.example to .env and fill it in."
+[[ ${1:-} != --add ]] || touch "$env_file"
+[[ -f $env_file ]] || die "$env_file not found. Create it with: dbdump --add"
+if [[ ${1:-} == --edit ]]; then
+  # shellcheck disable=SC2086  # EDITOR can hold options, such as "code --wait".
+  exec ${EDITOR:-vi} "$env_file"
+fi
+bad_name="$(sed -nE 's/^[[:space:]]*([A-Za-z0-9_-]+)=.*/\1/p' "$env_file" | grep -vE -m 1 '^[A-Z_][A-Z0-9_]*$' || true)"
+[[ -z $bad_name ]] || die "bad name in .env: $bad_name. Use only capital letters, numbers and _, for example PROD_EU_SSH."
 # shellcheck source=/dev/null
 source "$env_file"
 
 databases="$(list_databases)"
-[[ -n $databases ]] || die "no <TAG>_SSH line found in $env_file."
 tags="$(cut -d, -f1 <<<"$databases")"
-tag="${1:-}"
+if [[ ${1:-} == --add ]]; then
+  add_database
+  exit
+fi
+[[ -n $databases ]] || die "no <TAG>_SSH line found in $env_file. Add a database with: dbdump --add"
+tag="$(normalize_tag "${1:-}")"
 if [[ $tag == -h || $tag == --help ]]; then
   show_help
   exit

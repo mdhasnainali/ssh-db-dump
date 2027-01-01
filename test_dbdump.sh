@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Offline check with a fake ssh: good dumps are kept, bad dumps are not, and a new engine file works.
+# Offline check with a fake ssh: good dumps are kept, bad dumps are not,
+# a new engine file works, and --add writes a correct .env block.
 set -euo pipefail
 
 test_dir="$(mktemp -d)"
@@ -48,4 +49,28 @@ name_pattern='^my-box_postgres_my-db_dbdump_[0-9]{4}-[0-9]{2}-[0-9]{2}_[0-9]{6}_
   { echo "FAIL: wrong hash in the file name"; exit 1; }
 FAKE_OUTPUT='toy data' FAKE_STATUS=0 ../dbdump toy &>/dev/null
 grep -qx 'toy data' toy_toydb_my-db_dbdump_*.bin
+rm ./*
+
+for tag in my_box MY-BOX MY_BOX; do FAKE_OUTPUT="$complete" FAKE_STATUS=0 ../dbdump "$tag" &>/dev/null; rm my-box_postgres_*; done
+
+# Fake gum: each question takes the next line of the answers file.
+real_gum="$(command -v gum)"
+cat >"$test_dir/bin/gum" <<STUB
+#!/bin/sh
+case "\$1" in input | choose) head -n 1 "$test_dir/answers"; sed -i.old 1d "$test_dir/answers" ;; *) exec "$real_gum" "\$@" ;; esac
+STUB
+chmod +x "$test_dir/bin/gum"
+password="it's \$HOME #1 \`x\` \"q\""
+printf '%s\n' New_Shop postgres box Host db.example 5433 shop app "$password" >"$test_dir/answers"
+../dbdump --add >/dev/null
+[[ $(source ../.env && echo "$NEW_SHOP_SSH $NEW_SHOP_DB_PORT $NEW_SHOP_DB_PASSWORD") == "box 5433 $password" ]] ||
+  { echo "FAIL: --add wrote a wrong block"; exit 1; }
+echo new-shop >"$test_dir/answers"
+! ../dbdump --add &>/dev/null
+[[ $(grep -c '^NEW_SHOP_SSH=' ../.env) == 1 ]] || { echo "FAIL: --add wrote the same tag twice"; exit 1; }
+
+echo 'PROD-EU_SSH=secret' >>../.env
+message="$(../dbdump my-box 2>&1 || true)"
+[[ $message == *"bad name in .env: PROD-EU_SSH"* && $message != *secret* ]] ||
+  { echo "FAIL: no clear message for a hyphen in .env"; exit 1; }
 echo "ok"
