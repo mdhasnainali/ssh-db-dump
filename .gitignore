@@ -1,3 +1,4 @@
 .env
 *.sql
+*_dbdump_*
 *.partial

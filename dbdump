@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Dump a remote Postgres database into the current folder. Usage: dbdump [tag]
+# Dump a remote database into the current folder. Usage: dbdump [tag]
 set -euo pipefail
 umask 077
 
@@ -25,20 +25,21 @@ setting() {
   printf '%s' "${!variable:-}"
 }
 
-# Prints one "tag,type,server" line for each database in .env.
+# Prints one "tag,engine,type,server" line for each database in .env.
 list_databases() {
-  local prefix tag type
+  local prefix tag type engine
   for prefix in $(sed -nE 's/^([A-Z0-9_]+)_SSH=.*/\1/p' "$env_file"); do
     tag="${prefix,,}"
     type="RDS"
     [[ -z $(setting CONTAINER) ]] || type="Docker"
-    printf '%s,%s,%s\n' "${tag//_/-}" "$type" "$(setting SSH)"
+    engine="$(setting ENGINE)"
+    printf '%s,%s,%s,%s\n' "${tag//_/-}" "${engine:-postgres}" "$type" "$(setting SSH)"
   done
 }
 
 show_title() {
   gum style --border rounded --border-foreground "$PINK" --padding "0 2" --bold \
-    --foreground "$PINK" "🐘 dbdump · dump a Postgres database over SSH"
+    --foreground "$PINK" "📦 dbdump · dump a database over SSH"
 }
 
 show_help() {
@@ -46,7 +47,7 @@ show_help() {
   gum style --margin "1 0" "dbdump          choose a database from a menu" \
     "dbdump <tag>    dump this database into the current folder" \
     "dbdump --help   show this page"
-  gum table --print --border.foreground "$PINK" --columns "Tag,Type,Server" <<<"$databases"
+  gum table --print --border.foreground "$PINK" --columns "Tag,Engine,Type,Server" <<<"$databases"
 }
 
 cleanup() {
@@ -59,7 +60,8 @@ cleanup() {
 require ssh
 require gum
 
-env_file="$(dirname "$(realpath "$0")")/.env"
+project_dir="$(dirname "$(realpath "$0")")"
+env_file="$project_dir/.env"
 [[ -f $env_file ]] || die "$env_file not found. Copy .env.example to .env and fill it in."
 # shellcheck source=/dev/null
 source "$env_file"
@@ -74,7 +76,7 @@ if [[ $tag == -h || $tag == --help ]]; then
 fi
 if [[ -z $tag && -t 0 && -t 1 ]]; then
   show_title
-  tag="$(awk -F, '{ printf "%-16s %-8s %s\t%s\n", $1, $2, $3, $1 }' <<<"$databases" |
+  tag="$(awk -F, '{ printf "%-16s %-10s %-8s %s\t%s\n", $1, $2, $3, $4, $1 }' <<<"$databases" |
     gum choose --label-delimiter $'\t' --header "Which database do you want to dump?")"
 fi
 if ! grep -qxF -- "$tag" <<<"$tags"; then
@@ -83,6 +85,13 @@ if ! grep -qxF -- "$tag" <<<"$tags"; then
 fi
 prefix="${tag^^}"
 prefix="${prefix//-/_}"
+
+engine="$(setting ENGINE)"
+engine="${engine:-postgres}"
+engine_file="$project_dir/engines/$engine.sh"
+[[ -f $engine_file ]] || die "unknown engine \"$engine\" in ${prefix}_ENGINE. There is no $engine_file."
+# shellcheck source=engines/postgres.sh
+source "$engine_file"
 
 ssh_host="$(setting SSH)"
 container="$(setting CONTAINER)"
@@ -93,17 +102,17 @@ db_password="$(setting DB_PASSWORD)"
 
 ssh_forward=()
 if [[ -z $container ]]; then
-  require pg_dump
+  require "$engine_client"
   for name in DB_HOST DB_NAME DB_USER DB_PASSWORD; do
     [[ -n $(setting "$name") ]] || die "set ${prefix}_$name in .env (or ${prefix}_CONTAINER for Docker)."
   done
   # shortcut: random port, ssh stops with an error if it is taken; run again then.
   local_port=$((RANDOM % 10000 + 20000))
   db_port="$(setting DB_PORT)"
-  ssh_forward=(-L "127.0.0.1:$local_port:$db_host:${db_port:-5432}")
+  ssh_forward=(-L "127.0.0.1:$local_port:$db_host:${db_port:-$engine_port}")
 fi
 
-partial_file="$PWD/${tag}_dbdump_$$.sql.partial"
+partial_file="$PWD/${tag}_dbdump_$$.partial"
 work_dir="$(mktemp -d)"
 dump_pid=""
 trap cleanup EXIT
@@ -114,9 +123,7 @@ ssh -fNM -C -S "$work_dir/ssh" -o ExitOnForwardFailure=yes -o ServerAliveInterva
 step "Connected to $ssh_host"
 
 if [[ -n $container && -z $db_name ]]; then
-  # shellcheck disable=SC2016  # These variables belong to the container.
-  printf -v remote_command '%q ' \
-    docker exec "$container" sh -c 'echo "${POSTGRES_DB:-${POSTGRES_USER:-postgres}}"'
+  printf -v remote_command '%q ' docker exec "$container" sh -c "$engine_container_database"
   db_name="$(ssh -S "$work_dir/ssh" "$ssh_host" "$remote_command")" ||
     die "cannot read the database name from container $container."
 fi
@@ -126,17 +133,12 @@ step "Using database $db_name"
 started_at="$(date +%Y-%m-%d_%H%M%S)"
 SECONDS=0
 if [[ -n $container ]]; then
-  # shellcheck disable=SC2016  # These variables belong to the container.
-  container_script='export PGPASSWORD="$POSTGRES_PASSWORD"
-    exec pg_dump -w -U "${1:-${POSTGRES_USER:-postgres}}" -d "$2"'
   printf -v remote_command '%q ' \
-    docker exec "$container" sh -c "$container_script" dbdump "$db_user" "$db_name"
+    docker exec "$container" sh -c "$engine_container_dump" dbdump "$db_user" "$db_name"
   ssh -S "$work_dir/ssh" "$ssh_host" "$remote_command" \
     >"$partial_file" 2>"$work_dir/errors" &
 else
-  PGPASSWORD="$db_password" PGSSLMODE=require \
-    pg_dump -w -h 127.0.0.1 -p "$local_port" -U "$db_user" -d "$db_name" \
-    >"$partial_file" 2>"$work_dir/errors" &
+  engine_tunnel_dump >"$partial_file" 2>"$work_dir/errors" &
 fi
 dump_pid=$!
 
@@ -149,15 +151,19 @@ dump_pid=""
 dump_seconds=$SECONDS
 cat "$work_dir/errors" >&2
 ((dump_status == 0)) || die "dump failed, no file was saved."
-tail -n 10 "$partial_file" | grep -q 'PostgreSQL database dump complete' ||
-  die "dump is not complete, no file was saved."
+[[ -s $partial_file ]] || die "dump is empty, no file was saved."
+if [[ -n $engine_end_marker ]]; then
+  tail -n 10 "$partial_file" | grep -qF -- "$engine_end_marker" ||
+    die "dump is not complete, no file was saved."
+fi
 
 # macOS has shasum, Linux has sha256sum.
 file_hash="$({ sha256sum 2>/dev/null || shasum -a 256; } <"$partial_file" | cut -c1-8)"
-output_file="$PWD/${tag}_${db_name//[^A-Za-z0-9_-]/-}_dbdump_${started_at}_${file_hash}.sql"
+output_file="$PWD/${tag}_${engine}_${db_name//[^A-Za-z0-9_-]/-}_dbdump_${started_at}_${file_hash}.${engine_extension}"
 mv "$partial_file" "$output_file"
 gum style --border rounded --border-foreground "$GREEN" --padding "0 2" \
   "$(gum style --bold --foreground "$GREEN" "✔ $tag dumped")" \
+  "Engine  $engine" \
   "Size    $(du -h "$output_file" | cut -f1)" \
   "Time    ${dump_seconds}s" \
   "Folder  $PWD" \
