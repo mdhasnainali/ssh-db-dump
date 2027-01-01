@@ -1,0 +1,164 @@
+#!/usr/bin/env bash
+# Dump a remote Postgres database into the current folder. Usage: dbdump [tag]
+set -euo pipefail
+umask 077
+
+PINK=212
+GREEN=42
+RED=203
+
+die() {
+  gum style --foreground "$RED" "✗ $*" >&2 2>/dev/null || printf 'dbdump: %s\n' "$*" >&2
+  exit 1
+}
+
+step() {
+  gum style "$(gum style --foreground "$GREEN" "✔") $*"
+}
+
+require() {
+  command -v "$1" >/dev/null || die "$1 is not installed. See Prerequisites in README.md."
+}
+
+setting() {
+  local variable="${prefix}_$1"
+  printf '%s' "${!variable:-}"
+}
+
+# Prints one "tag,type,server" line for each database in .env.
+list_databases() {
+  local prefix tag type
+  for prefix in $(sed -nE 's/^([A-Z0-9_]+)_SSH=.*/\1/p' "$env_file"); do
+    tag="${prefix,,}"
+    type="RDS"
+    [[ -z $(setting CONTAINER) ]] || type="Docker"
+    printf '%s,%s,%s\n' "${tag//_/-}" "$type" "$(setting SSH)"
+  done
+}
+
+show_title() {
+  gum style --border rounded --border-foreground "$PINK" --padding "0 2" --bold \
+    --foreground "$PINK" "🐘 dbdump · dump a Postgres database over SSH"
+}
+
+show_help() {
+  show_title
+  gum style --margin "1 0" "dbdump          choose a database from a menu" \
+    "dbdump <tag>    dump this database into the current folder" \
+    "dbdump --help   show this page"
+  gum table --print --border.foreground "$PINK" --columns "Tag,Type,Server" <<<"$databases"
+}
+
+cleanup() {
+  [[ -z $dump_pid ]] || kill "$dump_pid" 2>/dev/null || true
+  ssh -S "$work_dir/ssh" -O exit "$ssh_host" 2>/dev/null || true
+  rm -rf "$work_dir" "$partial_file"
+}
+
+((BASH_VERSINFO[0] * 100 + BASH_VERSINFO[1] >= 404)) || die "bash 4.4 or newer is needed. See README.md."
+require ssh
+require gum
+
+env_file="$(dirname "$(realpath "$0")")/.env"
+[[ -f $env_file ]] || die "$env_file not found. Copy .env.example to .env and fill it in."
+# shellcheck source=/dev/null
+source "$env_file"
+
+databases="$(list_databases)"
+[[ -n $databases ]] || die "no <TAG>_SSH line found in $env_file."
+tags="$(cut -d, -f1 <<<"$databases")"
+tag="${1:-}"
+if [[ $tag == -h || $tag == --help ]]; then
+  show_help
+  exit
+fi
+if [[ -z $tag && -t 0 && -t 1 ]]; then
+  show_title
+  tag="$(awk -F, '{ printf "%-16s %-8s %s\t%s\n", $1, $2, $3, $1 }' <<<"$databases" |
+    gum choose --label-delimiter $'\t' --header "Which database do you want to dump?")"
+fi
+if ! grep -qxF -- "$tag" <<<"$tags"; then
+  show_help >&2
+  die "${tag:+unknown tag \"$tag\". }Use one of the tags above."
+fi
+prefix="${tag^^}"
+prefix="${prefix//-/_}"
+
+ssh_host="$(setting SSH)"
+container="$(setting CONTAINER)"
+db_host="$(setting DB_HOST)"
+db_name="$(setting DB_NAME)"
+db_user="$(setting DB_USER)"
+db_password="$(setting DB_PASSWORD)"
+
+ssh_forward=()
+if [[ -z $container ]]; then
+  require pg_dump
+  for name in DB_HOST DB_NAME DB_USER DB_PASSWORD; do
+    [[ -n $(setting "$name") ]] || die "set ${prefix}_$name in .env (or ${prefix}_CONTAINER for Docker)."
+  done
+  # shortcut: random port, ssh stops with an error if it is taken; run again then.
+  local_port=$((RANDOM % 10000 + 20000))
+  db_port="$(setting DB_PORT)"
+  ssh_forward=(-L "127.0.0.1:$local_port:$db_host:${db_port:-5432}")
+fi
+
+partial_file="$PWD/${tag}_dbdump_$$.sql.partial"
+work_dir="$(mktemp -d)"
+dump_pid=""
+trap cleanup EXIT
+
+# Connect in the foreground first, so passphrase prompts do not fight the spinner.
+ssh -fNM -C -S "$work_dir/ssh" -o ExitOnForwardFailure=yes -o ServerAliveInterval=15 \
+  "${ssh_forward[@]}" "$ssh_host" || die "cannot connect to $ssh_host."
+step "Connected to $ssh_host"
+
+if [[ -n $container && -z $db_name ]]; then
+  # shellcheck disable=SC2016  # These variables belong to the container.
+  printf -v remote_command '%q ' \
+    docker exec "$container" sh -c 'echo "${POSTGRES_DB:-${POSTGRES_USER:-postgres}}"'
+  db_name="$(ssh -S "$work_dir/ssh" "$ssh_host" "$remote_command")" ||
+    die "cannot read the database name from container $container."
+fi
+
+step "Using database $db_name"
+
+started_at="$(date +%Y-%m-%d_%H%M%S)"
+SECONDS=0
+if [[ -n $container ]]; then
+  # shellcheck disable=SC2016  # These variables belong to the container.
+  container_script='export PGPASSWORD="$POSTGRES_PASSWORD"
+    exec pg_dump -w -U "${1:-${POSTGRES_USER:-postgres}}" -d "$2"'
+  printf -v remote_command '%q ' \
+    docker exec "$container" sh -c "$container_script" dbdump "$db_user" "$db_name"
+  ssh -S "$work_dir/ssh" "$ssh_host" "$remote_command" \
+    >"$partial_file" 2>"$work_dir/errors" &
+else
+  PGPASSWORD="$db_password" PGSSLMODE=require \
+    pg_dump -w -h 127.0.0.1 -p "$local_port" -U "$db_user" -d "$db_name" \
+    >"$partial_file" 2>"$work_dir/errors" &
+fi
+dump_pid=$!
+
+# shellcheck disable=SC2016  # $1 belongs to the inner sh.
+gum spin --spinner globe --title "Dumping $db_name from $ssh_host..." -- \
+  sh -c 'while kill -0 "$1" 2>/dev/null; do sleep 0.2; done' wait-for-dump "$dump_pid"
+dump_status=0
+wait "$dump_pid" || dump_status=$?
+dump_pid=""
+dump_seconds=$SECONDS
+cat "$work_dir/errors" >&2
+((dump_status == 0)) || die "dump failed, no file was saved."
+tail -n 10 "$partial_file" | grep -q 'PostgreSQL database dump complete' ||
+  die "dump is not complete, no file was saved."
+
+# macOS has shasum, Linux has sha256sum.
+file_hash="$({ sha256sum 2>/dev/null || shasum -a 256; } <"$partial_file" | cut -c1-8)"
+output_file="$PWD/${tag}_${db_name//[^A-Za-z0-9_-]/-}_dbdump_${started_at}_${file_hash}.sql"
+mv "$partial_file" "$output_file"
+gum style --border rounded --border-foreground "$GREEN" --padding "0 2" \
+  "$(gum style --bold --foreground "$GREEN" "✔ $tag dumped")" \
+  "Size    $(du -h "$output_file" | cut -f1)" \
+  "Time    ${dump_seconds}s" \
+  "Folder  $PWD" \
+  "File    ${output_file##*/}"
