@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="dbdump icon">
+  <defs><linearGradient id="pink" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#ff87d7"/><stop offset="1" stop-color="#d7489f"/></linearGradient></defs>
+  <rect width="512" height="512" rx="112" fill="#16161e"/>
+  <path d="M104 140v176c0 35 68 64 152 64s152-29 152-64V140z" fill="url(#pink)"/>
+  <path d="M104 228c0 35 68 64 152 64s152-29 152-64" fill="none" stroke="#16161e" stroke-width="14"/>
+  <ellipse cx="256" cy="140" rx="152" ry="60" fill="#ffc2ea"/>
+  <path d="M256 226v176M184 338l72 72 72-72" fill="none" stroke="#16161e" stroke-width="84" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M256 226v176M184 338l72 72 72-72" fill="none" stroke="#00d787" stroke-width="44" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>
