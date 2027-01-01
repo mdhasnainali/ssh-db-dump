@@ -2,7 +2,7 @@
   <img src="assets/icon.svg" alt="dbdump icon" width="120">
 </p>
 
-<h1 align="center">unified-db-dump</h1>
+<h1 align="center">ssh-db-dump</h1>
 
 [![Bash 4.4+](https://img.shields.io/badge/bash-4.4%2B-4EAA25?logo=gnubash&logoColor=white)](https://www.gnu.org/software/bash/)
 [![PostgreSQL](https://img.shields.io/badge/PostgreSQL-supported-4169E1?logo=postgresql&logoColor=white)](engines/postgres.sh)
@@ -124,8 +124,8 @@ You also need:
 1. Clone the project:
 
    ```bash
-   git clone https://github.com/mdhasnainali/unified-db-dump.git
-   cd unified-db-dump
+   git clone https://github.com/mdhasnainali/ssh-db-dump.git
+   cd ssh-db-dump
    ```
 
 2. Add an alias. Run this inside the project folder, then open a new terminal. Use `~/.bashrc` if your shell is bash.
